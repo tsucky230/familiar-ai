@@ -119,6 +119,8 @@ class TTSTool:
         go2rtc_stream: str = "tapo_cam",
         output: str = "local",
         voice_guard: VoiceLoopGuard | None = None,
+        say_voice: str = "",
+        say_rate: str = "",
     ) -> None:
         self.api_key = api_key
         self.voice_id = voice_id
@@ -129,6 +131,8 @@ class TTSTool:
         self._voice_guard = voice_guard or get_shared_voice_guard()
         # Serialize concurrent say() calls so audio never overlaps
         self._lock = asyncio.Lock()
+        self._say_voice = say_voice
+        self._say_rate = say_rate
         # Ensure go2rtc is running at startup
         _ensure_go2rtc(self.go2rtc_url)
 
@@ -140,22 +144,27 @@ class TTSTool:
 
         Concurrent calls are serialized via self._lock so audio never overlaps.
         """
-        import aiohttp
-
         if output is None:
             output = self.output
-# --- ここから追加：ローカルモードならAPIを無視してMacのsayを実行 ---
         if output == "local":
             try:
                 import subprocess
-                # asyncio を介さず、OSのコマンドとして直接実行する
-                subprocess.run(["say", text], check=True)
+                cmd = ["say"]
+                voice = getattr(self, "_say_voice", "") or ""
+                rate = getattr(self, "_say_rate", "") or ""
+                if voice:
+                    cmd += ["-v", voice]
+                if rate:
+                    cmd += ["-r", rate]
+                cmd.append(text)
+                subprocess.run(cmd, check=True)
                 return f"Said locally via macOS: {text[:50]}"
             except Exception as e:
                 import traceback
                 traceback.print_exc()
                 return f"Local TTS execute failed: {str(e)}"
-# --- ここまで追加 ---
+        import aiohttp
+
         if len(text) > 200:
             text = text[:197] + "..."
 

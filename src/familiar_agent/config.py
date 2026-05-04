@@ -112,6 +112,9 @@ class TTSConfig:
     # Audio output routing: "local" = PC speaker only, "remote" = camera speaker only,
     # "both" = camera speaker + PC speaker simultaneously.
     output: str = field(default_factory=lambda: os.environ.get("TTS_OUTPUT", "local"))
+    # macOS `say` options (only used when output == "local")
+    say_voice: str = field(default_factory=lambda: os.environ.get("SAY_VOICE", ""))
+    say_rate: str = field(default_factory=lambda: os.environ.get("SAY_RATE", ""))
 
 
 @dataclass

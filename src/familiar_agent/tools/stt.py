@@ -1,10 +1,10 @@
-"""Speech-to-Text tool using ElevenLabs Scribe API.
+"""Speech-to-Text tool using faster-whisper (local model).
 
 Records audio from:
 1. Local PC microphone (via sounddevice) — primary
 2. Camera RTSP stream (via PyAV) — fallback when no mic is available
 
-Transcription is done via the ElevenLabs /v1/speech-to-text endpoint.
+Transcription is done locally via faster_whisper.WhisperModel.
 """
 
 from __future__ import annotations
@@ -19,8 +19,6 @@ import contextlib
 import ctypes
 import os
 
-import aiohttp
-
 from .mic import describe_sounddevice_input_failure
 
 if TYPE_CHECKING:
@@ -29,7 +27,42 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CHANNELS = 1  # mono
-_ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
+
+# Singleton model instance — loaded once, reused across calls
+_whisper_model = None
+_whisper_model_name: str | None = None
+
+
+def _resolve_model_name() -> str:
+    # WHISPER_MODEL takes precedence, then STT_MODEL, then fallback to "small"
+    return os.environ.get("WHISPER_MODEL") or os.environ.get("STT_MODEL") or "small"
+
+
+def _get_whisper_model():
+    """Lazy-load the faster-whisper model (singleton).
+
+    Model name is read from WHISPER_MODEL or STT_MODEL env var (default: small).
+    """
+    global _whisper_model, _whisper_model_name
+    model_name = _resolve_model_name()
+    if _whisper_model is None or _whisper_model_name != model_name:
+        try:
+            import faster_whisper
+            logger.info("STT: loading faster-whisper '%s' model (int8, cpu)...", model_name)
+            _whisper_model = faster_whisper.WhisperModel(
+                model_name,
+                device="cpu",
+                compute_type="int8",
+            )
+            _whisper_model_name = model_name
+            logger.info("STT: model loaded successfully")
+        except ImportError:
+            logger.error("STT: faster_whisper not installed (pip install faster-whisper)")
+            raise
+        except Exception as e:
+            logger.error("STT: failed to load whisper model: %s", e)
+            raise
+    return _whisper_model
 
 
 @contextlib.contextmanager
@@ -78,10 +111,10 @@ def _suppress_alsa_errors():
 
 
 class STTTool:
-    """Record audio and transcribe via ElevenLabs Scribe."""
+    """Record audio and transcribe via faster-whisper (local model)."""
 
-    def __init__(self, api_key: str, language: str = "ja", rtsp_url: str = "") -> None:
-        self._api_key = api_key
+    def __init__(self, api_key: str = "", language: str = "ja", rtsp_url: str = "") -> None:
+        # api_key is now unused (kept for backward compatibility)
         self._language = language
         self._rtsp_url = rtsp_url
 
@@ -100,7 +133,7 @@ class STTTool:
         if not audio_bytes:
             return ""
 
-        return await self._transcribe_elevenlabs(audio_bytes)
+        return await self._transcribe_faster_whisper(audio_bytes)
 
     # ── recording helpers ─────────────────────────────────────────────────
 
@@ -217,36 +250,44 @@ class STTTool:
 
     # ── transcription ─────────────────────────────────────────────────────
 
-    async def _transcribe_elevenlabs(self, audio_bytes: bytes) -> str:
-        """Send audio to ElevenLabs Scribe and return the transcript."""
+    async def _transcribe_faster_whisper(self, audio_bytes: bytes) -> str:
+        """Transcribe audio using the local faster-whisper model."""
         if not audio_bytes:
             return ""
 
-        headers = {"xi-api-key": self._api_key}
-        form = aiohttp.FormData()
-        form.add_field(
-            "file",
-            audio_bytes,
-            filename="audio.wav",
-            content_type="audio/wav",
-        )
-        form.add_field("model_id", "scribe_v1")
-        form.add_field("tag_audio_events", "false")
-        if self._language:
-            form.add_field("language_code", self._language)
-
-        try:
-            timeout = aiohttp.ClientTimeout(total=60)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(_ELEVENLABS_STT_URL, headers=headers, data=form) as resp:
-                    if resp.status != 200:
-                        body = await resp.text()
-                        logger.warning("STT: ElevenLabs error %d: %s", resp.status, body[:200])
-                        return ""
-                    data = await resp.json()
-                    text: str = data.get("text", "")
-                    logger.info("STT: transcribed %d chars", len(text))
+        def _transcribe_sync() -> str:
+            try:
+                model = _get_whisper_model()
+                
+                # Write audio bytes to temp file for faster-whisper to load
+                import tempfile
+                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                    tmp.write(audio_bytes)
+                    tmp_path = tmp.name
+                
+                try:
+                    segments, info = model.transcribe(
+                        tmp_path,
+                        language=self._language if self._language else None,
+                        condition_on_previous_text=False,
+                        beam_size=5,
+                    )
+                    text = "".join(seg.text for seg in segments).strip()
+                    logger.info(
+                        "STT: transcribed %d chars (%.1fs audio, model=%s)",
+                        len(text),
+                        info.duration,
+                        _whisper_model_name,
+                    )
                     return text
-        except Exception as e:
-            logger.warning("STT: transcription failed: %s", e)
-            return ""
+                finally:
+                    import os
+                    try:
+                        os.unlink(tmp_path)
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.warning("STT: faster-whisper transcription failed: %s", e)
+                return ""
+
+        return await asyncio.to_thread(_transcribe_sync)

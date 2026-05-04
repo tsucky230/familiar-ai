@@ -53,7 +53,9 @@ def build_gui_diagnostics(window: Any) -> GuiDiagnosticsSnapshot:
     queue_backlog = int(queue.qsize()) if queue is not None else 0
     embedding_ready = bool(getattr(agent, "is_embedding_ready", False))
     mcp_ready = bool(getattr(getattr(agent, "_mcp", None), "is_started", False))
-    stt_connected = bool(getattr(realtime_stt, "connected", False))
+    realtime_stt_connected = bool(getattr(realtime_stt, "connected", False))
+    batch_stt_ready = getattr(agent, "_stt", None) is not None
+    stt_connected = realtime_stt_connected or batch_stt_ready
     stt_gated = bool(getattr(realtime_stt, "gated", False))
 
     if agent_init_failed:

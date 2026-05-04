@@ -986,6 +986,8 @@ class EmbodiedAgent:
                 tts.go2rtc_url,
                 tts.go2rtc_stream,
                 output=tts.output,
+                say_voice=tts.say_voice,
+                say_rate=tts.say_rate,
             )
 
         cfg_path = _resolve_config_path()
@@ -995,12 +997,11 @@ class EmbodiedAgent:
             logger.warning("MCP_CONFIG points to non-existent file: %s", cfg_path)
 
         stt_cfg = self.config.stt
-        if stt_cfg.elevenlabs_api_key:
-            cam = self.config.camera
-            rtsp_url = (
-                f"rtsp://{cam.username}:{cam.password}@{cam.host}:554/stream1" if cam.host else ""
-            )
-            self._stt = STTTool(stt_cfg.elevenlabs_api_key, stt_cfg.language, rtsp_url)
+        cam = self.config.camera
+        rtsp_url = (
+            f"rtsp://{cam.username}:{cam.password}@{cam.host}:554/stream1" if cam.host else ""
+        )
+        self._stt = STTTool(language=stt_cfg.language, rtsp_url=rtsp_url)
 
         # World model: persistent scene entity tracker (Phase 1)
         # Reuses the same SQLite DB as ObservationMemory via a separate connection.

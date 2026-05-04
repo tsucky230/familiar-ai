@@ -892,6 +892,8 @@ class FamiliarWindow(QMainWindow):
         self._look_preview_disabled = False
         self._realtime_stt: RealtimeSttController | None = create_realtime_stt_controller()
         self._realtime_stt_task: asyncio.Task[None] | None = None
+        self._batch_stt_recording = False
+        self._batch_stt_stop: asyncio.Event | None = None
         self._last_lag_tick = time.perf_counter()
         self._lag_timer = QTimer(self)
         self._lag_timer.setInterval(int(_GUI_LOOP_LAG_CHECK_SEC * 1000))
@@ -1212,6 +1214,23 @@ class FamiliarWindow(QMainWindow):
         self._input.returnPressed.connect(self._on_send)
         input_row.addWidget(self._input)
 
+        self._mic_btn = QPushButton("🎙")
+        self._mic_btn.setFixedSize(60, 60)
+        self._mic_btn.setObjectName("micBtn")
+        self._mic_btn.setToolTip("Voice input (faster-whisper)")
+        self._mic_btn.setStyleSheet(
+            f"QPushButton#micBtn {{"
+            f" background: {_BG_SURFACE}; border-radius: 30px;"
+            f" border: 1px solid {_BORDER}; font-size: {_px(18)}px;"
+            f"}}"
+            f"QPushButton#micBtn:hover {{ background: #eef6ff; }}"
+            f"QPushButton#micBtn[recording='true'] {{"
+            f" background: rgba(255,80,80,0.18); border-color: #e34f5d;"
+            f"}}"
+        )
+        self._mic_btn.clicked.connect(self._on_mic_clicked)
+        input_row.addWidget(self._mic_btn)
+
         self._send_btn = QPushButton("⬆")
         self._send_btn.setFixedSize(60, 60)
         self._send_btn.setObjectName("sendBtn")
@@ -1360,11 +1379,24 @@ class FamiliarWindow(QMainWindow):
             self._log.append_line(f"[error] Camera test failed: {message}")
 
     async def _run_stt_test(self) -> None:
-        config = getattr(self, "_config", None) or getattr(
-            getattr(self, "_agent", None), "config", None
-        )
+        agent = getattr(self, "_agent", None)
+        stt = getattr(agent, "_stt", None) if agent else None
+        if stt is not None:
+            # Batch STT (faster-whisper) is available — test with a silent probe
+            from .tools.stt import _get_whisper_model, _resolve_model_name
+            self._log.append_line(f"🧪 Testing batch STT (faster-whisper/{_resolve_model_name()})...")
+            try:
+                _get_whisper_model()
+                self._set_last_error(None)
+                self._log.append_line(f"✅ Batch STT ready (model={_resolve_model_name()}) — press 🎙 to record")
+            except Exception as exc:
+                self._set_last_error(f"Batch STT load failed: {exc}")
+                self._log.append_line(f"[error] Batch STT load failed: {exc}")
+            return
+
+        config = getattr(self, "_config", None) or getattr(agent, "config", None)
         if config is None:
-            self._log.append_line("[error] Realtime STT test unavailable before configuration")
+            self._log.append_line("[error] STT test unavailable before configuration")
             return
         self._log.append_line("🧪 Testing realtime STT connection...")
         ok, message = await test_realtime_stt_connection_from_config(config)
@@ -1407,6 +1439,48 @@ class FamiliarWindow(QMainWindow):
             logger.warning("GUI input queue backlog: %d", qsize)
         else:
             logger.debug("GUI input queued (size=%d)", qsize)
+
+    def _on_mic_clicked(self) -> None:
+        """Toggle batch STT recording (faster-whisper)."""
+        if self._batch_stt_recording:
+            if self._batch_stt_stop:
+                self._batch_stt_stop.set()
+        else:
+            self._create_task(self._do_batch_stt())
+
+    async def _do_batch_stt(self) -> None:
+        """Record until mic button is pressed again, then transcribe and submit."""
+        agent = getattr(self, "_agent", None)
+        stt = getattr(agent, "_stt", None) if agent else None
+        if stt is None:
+            self._log.append_line("[error] STT not ready (faster-whisper not loaded)")
+            return
+
+        self._batch_stt_stop = asyncio.Event()
+        self._batch_stt_recording = True
+        self._mic_btn.setProperty("recording", "true")
+        self._mic_btn.setStyle(self._mic_btn.style())
+        self._mic_btn.setText("⏹")
+        self._stream.set_status("🎙 Recording… (click ⏹ to stop)")
+
+        try:
+            text = await stt.record_and_transcribe(self._batch_stt_stop)
+        except Exception as exc:
+            logger.warning("Batch STT failed: %s", exc)
+            text = ""
+        finally:
+            self._batch_stt_recording = False
+            self._batch_stt_stop = None
+            self._mic_btn.setProperty("recording", "false")
+            self._mic_btn.setStyle(self._mic_btn.style())
+            self._mic_btn.setText("🎙")
+            self._stream.clear_status()
+
+        if text.strip():
+            self._log.append_line(f"[{self._companion_display_name}] {text}")
+            self._input_queue.put_nowait(text)
+        else:
+            self._stream.set_status("(No speech detected)")
 
     def _on_realtime_stt_partial(self, text: str) -> None:
         """Display partial STT transcript while idle."""

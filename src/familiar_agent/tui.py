@@ -606,7 +606,7 @@ class FamiliarApp(App):
     async def action_toggle_listen(self) -> None:
         """Toggle microphone recording for voice input."""
         if not self.agent.stt:
-            self._log_system("STT not configured (set ELEVENLABS_API_KEY)")
+            self._log_system("STT not available (install: uv add faster-whisper sounddevice soundfile)")
             return
         # Debounce: ignore key-repeat events within 0.5 s of the last toggle
         now = time.time()
