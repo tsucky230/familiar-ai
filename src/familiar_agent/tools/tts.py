@@ -144,6 +144,18 @@ class TTSTool:
 
         if output is None:
             output = self.output
+# --- ここから追加：ローカルモードならAPIを無視してMacのsayを実行 ---
+        if output == "local":
+            try:
+                import subprocess
+                # asyncio を介さず、OSのコマンドとして直接実行する
+                subprocess.run(["say", text], check=True)
+                return f"Said locally via macOS: {text[:50]}"
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                return f"Local TTS execute failed: {str(e)}"
+# --- ここまで追加 ---
         if len(text) > 200:
             text = text[:197] + "..."
 
