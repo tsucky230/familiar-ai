@@ -274,6 +274,63 @@ async def _handle_user(
         desires.satisfy("greet_companion")
 
 
+def _secret_command(args: list[str]) -> None:
+    """Handle 'familiar-ai secret <subcommand>' — manage secrets in the OS keychain."""
+    import argparse
+    import getpass
+
+    from .secrets import SENSITIVE_KEYS, delete_secret, get_secret, list_secrets, set_secret
+
+    parser = argparse.ArgumentParser(
+        prog="familiar-ai secret",
+        description="Store sensitive credentials in the OS keychain (macOS Keychain / Windows Credential Manager).",
+    )
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    p_set = sub.add_parser("set", help="Store a secret (prompts for value)")
+    p_set.add_argument("key", choices=SENSITIVE_KEYS, help="Which secret to store")
+
+    p_del = sub.add_parser("delete", help="Remove a secret from the keychain")
+    p_del.add_argument("key", choices=SENSITIVE_KEYS)
+
+    sub.add_parser("list", help="Show which secrets are stored")
+
+    p_get = sub.add_parser("get", help="Print a stored secret (use with care)")
+    p_get.add_argument("key", choices=SENSITIVE_KEYS)
+
+    parsed = parser.parse_args(args)
+
+    if parsed.action == "set":
+        value = getpass.getpass(f"Value for {parsed.key} (input hidden): ").strip()
+        if not value:
+            print("Aborted: empty value.")
+            return
+        set_secret(parsed.key, value)
+        print(f"✅ {parsed.key} saved to keychain.")
+        print(f"   You can now remove it from .env")
+
+    elif parsed.action == "delete":
+        removed = delete_secret(parsed.key)
+        if removed:
+            print(f"🗑  {parsed.key} removed from keychain.")
+        else:
+            print(f"  {parsed.key} was not in the keychain.")
+
+    elif parsed.action == "list":
+        stored = list_secrets()
+        print("Keychain secrets for familiar-ai:")
+        for key, is_stored in stored.items():
+            mark = "✅" if is_stored else "  "
+            print(f"  {mark} {key}")
+
+    elif parsed.action == "get":
+        value = get_secret(parsed.key)
+        if value:
+            print(value)
+        else:
+            print(f"  {parsed.key} not found in keychain.")
+
+
 def _mcp_command(args: list[str]) -> None:
     """Handle 'familiar mcp <subcommand>' — manage ~/.familiar-ai.json."""
     import argparse
@@ -395,6 +452,10 @@ def main() -> None:
 
     if len(sys.argv) > 1 and sys.argv[1] == "mcp":
         _mcp_command(sys.argv[2:])
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "secret":
+        _secret_command(sys.argv[2:])
         return
 
     use_gui = "--gui" in sys.argv

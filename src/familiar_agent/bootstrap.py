@@ -8,6 +8,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .secrets import inject_keychain_secrets
 from .setup import migrate_legacy_env_file
 
 
@@ -46,6 +47,8 @@ def load_app_bootstrap(env_path: Path | None = None) -> AppBootstrap:
         legacy_detected = "ANTHROPIC_API_KEY=" in raw or "ANTHROPIC_MODEL=" in raw
         migrated, messages = migrate_legacy_env_file(path)
         load_dotenv(path, override=True)
+
+    inject_keychain_secrets()
 
     api_key = (os.environ.get("API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     configured = bool(api_key)

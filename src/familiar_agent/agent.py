@@ -979,16 +979,15 @@ class EmbodiedAgent:
             )
 
         tts = self.config.tts
-        if tts.elevenlabs_api_key:
-            self._tts = TTSTool(
-                tts.elevenlabs_api_key,
-                tts.voice_id,
-                tts.go2rtc_url,
-                tts.go2rtc_stream,
-                output=tts.output,
-                say_voice=tts.say_voice,
-                say_rate=tts.say_rate,
-            )
+        self._tts = TTSTool(
+            tts.elevenlabs_api_key,
+            tts.voice_id,
+            tts.go2rtc_url,
+            tts.go2rtc_stream,
+            output=tts.output,
+            say_voice=tts.say_voice,
+            say_rate=tts.say_rate,
+        )
 
         cfg_path = _resolve_config_path()
         if cfg_path.exists():
