@@ -17,7 +17,7 @@ def _make_tts(api_key: str = "fake-key", voice_id: str = "fake-voice"):
     from familiar_agent.tools.tts import TTSTool
 
     with patch("familiar_agent.tools.tts._ensure_go2rtc"):
-        tool = TTSTool(api_key=api_key, voice_id=voice_id, output="local")
+        tool = TTSTool(api_key=api_key, voice_id=voice_id, output="local", provider="elevenlabs")
     return tool
 
 

@@ -145,6 +145,21 @@ class STTConfig:
 
 
 @dataclass
+class IdleConfig:
+    enabled: bool = field(
+        default_factory=lambda: _bool_env("IDLE_MODE", default=False)
+    )
+    after_minutes: int = field(
+        default_factory=lambda: int(os.environ.get("IDLE_AFTER_MINUTES", "30"))
+    )
+    platform: str = field(default_factory=lambda: os.environ.get("IDLE_PLATFORM", "openai"))
+    base_url: str = field(
+        default_factory=lambda: os.environ.get("IDLE_BASE_URL", "http://localhost:11434/v1")
+    )
+    model: str = field(default_factory=lambda: os.environ.get("IDLE_MODEL", "qwen2.5:7b"))
+
+
+@dataclass
 class WeatherConfig:
     city: str = field(default_factory=lambda: os.environ.get("WEATHER_CITY", "Kyoto"))
     lat: float = field(default_factory=lambda: float(os.environ.get("WEATHER_LAT", "35.0116")))
@@ -244,3 +259,4 @@ class AgentConfig:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     coding: CodingConfig = field(default_factory=CodingConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
+    idle: IdleConfig = field(default_factory=IdleConfig)

@@ -2315,6 +2315,7 @@ class EmbodiedAgent:
     async def run(
         self,
         user_input: str,
+        camera_snapshot: str | None = None,
         on_action: Callable[[str, dict], None] | None = None,
         on_text: Callable[[str], None] | None = None,
         on_image: Callable[[str], None] | None = None,
@@ -2534,7 +2535,21 @@ class EmbodiedAgent:
             social_policy=social_policy,
             is_desire_turn=is_desire_turn,
         )
-        self.messages.append(self.backend.make_user_message(user_input_with_ctx))
+        if camera_snapshot:
+            user_content: str | list = [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": camera_snapshot,
+                    },
+                },
+                {"type": "text", "text": user_input_with_ctx or "（カメラ画像を確認してください）"},
+            ]
+        else:
+            user_content = user_input_with_ctx
+        self.messages.append(self.backend.make_user_message(user_content))
 
         # Use cached plan & workspace context from previous turn's post-response pipeline.
         # These are computed in the background after each response and are ready for the

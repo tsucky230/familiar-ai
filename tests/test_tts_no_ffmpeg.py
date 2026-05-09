@@ -83,13 +83,18 @@ async def test_tts_payload_requests_pcm_format() -> None:
     """TTSTool.say() must request pcm_16000 from ElevenLabs, not MP3."""
     from familiar_agent.tools.tts import TTSTool
 
+    from familiar_agent.voice_guard import VoiceLoopGuard
+
     tool = TTSTool.__new__(TTSTool)
     tool.api_key = "test"
     tool.voice_id = "test_voice"
     tool.output = "local"
     tool.go2rtc_url = "http://localhost:1984"
     tool.go2rtc_stream = "test"
-    tool._lock = __import__("asyncio").Lock()
+    tool._voice_guard = VoiceLoopGuard()
+    tool.provider = "elevenlabs"
+    tool._say_voice = ""
+    tool._say_rate = ""
 
     captured_payload: dict = {}
     captured_url = ""
@@ -191,9 +196,9 @@ async def test_play_local_prefers_afplay_on_macos(tmp_path) -> None:
     pcm = _make_pcm(1600)
     wav_path = _write_pcm_as_wav(pcm, sample_rate=16000, tmp_dir=str(tmp_path))
 
-    proc = AsyncMock()
-    proc.communicate.return_value = (b"", b"")
-    proc.returncode = 0
+    import subprocess as _subprocess
+
+    fake_result = _subprocess.CompletedProcess(args=[], returncode=0, stdout=b"", stderr=b"")
 
     def _which(name: str) -> str | None:
         if name == "afplay":
@@ -203,7 +208,7 @@ async def test_play_local_prefers_afplay_on_macos(tmp_path) -> None:
     with (
         patch.object(tts.sys, "platform", "darwin"),
         patch("shutil.which", side_effect=_which),
-        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as mock_exec,
+        patch("familiar_agent.tools.tts.subprocess.run", return_value=fake_result) as mock_run,
         patch(
             "familiar_agent.tools.tts._play_via_sounddevice", new=AsyncMock(return_value=True)
         ) as mock_sd,
@@ -211,6 +216,6 @@ async def test_play_local_prefers_afplay_on_macos(tmp_path) -> None:
         result = await tts._play_local(wav_path)
 
     assert result is True
-    mock_exec.assert_awaited_once()
-    assert mock_exec.await_args.args[:2] == ("/usr/bin/afplay", wav_path)
+    mock_run.assert_called_once()
+    assert mock_run.call_args.args[0] == ["/usr/bin/afplay", wav_path]
     mock_sd.assert_not_called()

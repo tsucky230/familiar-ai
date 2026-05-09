@@ -894,6 +894,11 @@ class FamiliarWindow(QMainWindow):
         self._realtime_stt_task: asyncio.Task[None] | None = None
         self._batch_stt_recording = False
         self._batch_stt_stop: asyncio.Event | None = None
+        self._voice_continuous = False  # voice-switch mode: auto-restart mic after each agent turn
+        self._idle_task: asyncio.Task | None = None
+        self._local_mode = False
+        self._autonomous_task: asyncio.Task | None = None
+        self._camera_on = False
         self._last_lag_tick = time.perf_counter()
         self._lag_timer = QTimer(self)
         self._lag_timer.setInterval(int(_GUI_LOOP_LAG_CHECK_SEC * 1000))
@@ -1122,6 +1127,38 @@ class FamiliarWindow(QMainWindow):
         self._restart_stt_btn.setEnabled(self._realtime_stt is not None)
         self._restart_stt_btn.clicked.connect(self._on_restart_stt_clicked)
         header_layout.addWidget(self._restart_stt_btn)
+
+        self._mode_btn = QPushButton("☁ Claude")
+        self._mode_btn.setToolTip("ローカルモード（Ollama自律観察）に切り替え")
+        self._mode_btn.setFixedHeight(48)
+        self._mode_btn.setMinimumWidth(160)
+        self._mode_btn.setCheckable(True)
+        self._mode_btn.setStyleSheet(
+            f"QPushButton {{ background: #f7fbff; border-radius: 16px;"
+            f" border: 1px solid {_BORDER};"
+            f" padding: 0 16px; font-size: {_px(12)}px; color: {_TEXT_SECONDARY}; }}"
+            f"QPushButton:hover {{ background: #eef6ff; color: {_TEXT_PRIMARY}; }}"
+            f"QPushButton:checked {{ background: rgba(16,185,129,0.15);"
+            f" border-color: #059669; color: #047857; }}"
+        )
+        self._mode_btn.clicked.connect(self._on_mode_toggled)
+        header_layout.addWidget(self._mode_btn)
+
+        self._cam_btn = QPushButton("📷")
+        self._cam_btn.setToolTip("カメラOFF — クリックでON（毎ターンLLMに画像送信）")
+        self._cam_btn.setFixedHeight(48)
+        self._cam_btn.setMinimumWidth(80)
+        self._cam_btn.setCheckable(True)
+        self._cam_btn.setStyleSheet(
+            f"QPushButton {{ background: #f7fbff; border-radius: 16px;"
+            f" border: 1px solid {_BORDER};"
+            f" padding: 0 16px; font-size: {_px(14)}px; color: {_TEXT_SECONDARY}; }}"
+            f"QPushButton:hover {{ background: #eef6ff; color: {_TEXT_PRIMARY}; }}"
+            f"QPushButton:checked {{ background: rgba(16,185,129,0.15);"
+            f" border-color: #059669; color: #047857; }}"
+        )
+        self._cam_btn.clicked.connect(self._on_cam_btn_clicked)
+        header_layout.addWidget(self._cam_btn)
         left_layout.addWidget(header)
 
         status_card = QWidget()
@@ -1227,6 +1264,9 @@ class FamiliarWindow(QMainWindow):
             f"QPushButton#micBtn[recording='true'] {{"
             f" background: rgba(255,80,80,0.18); border-color: #e34f5d;"
             f"}}"
+            f"QPushButton#micBtn[voicemode='true'] {{"
+            f" background: rgba(16,185,129,0.18); border-color: #059669;"
+            f"}}"
         )
         self._mic_btn.clicked.connect(self._on_mic_clicked)
         input_row.addWidget(self._mic_btn)
@@ -1312,6 +1352,9 @@ class FamiliarWindow(QMainWindow):
     def _set_input_enabled(self, enabled: bool) -> None:
         self._input.setEnabled(enabled)
         self._send_btn.setEnabled(enabled)
+        mic = getattr(self, "_mic_btn", None)
+        if mic is not None:
+            mic.setEnabled(enabled)
 
     def _set_startup_status(self, text: str) -> None:
         self._startup_status = text
@@ -1441,19 +1484,142 @@ class FamiliarWindow(QMainWindow):
             logger.debug("GUI input queued (size=%d)", qsize)
 
     def _on_mic_clicked(self) -> None:
-        """Toggle batch STT recording (faster-whisper)."""
+        """Toggle batch STT recording; enters voice-switch mode on first press."""
         if self._batch_stt_recording:
+            # Stop current recording; voice-switch mode stays on (will auto-restart after agent)
             if self._batch_stt_stop:
                 self._batch_stt_stop.set()
-            # Immediately show transcribing state so user knows stop was received
             self._mic_btn.setEnabled(False)
             self._mic_btn.setText("…")
             self._stream.set_status("⟳ Transcribing…")
+        elif self._voice_continuous:
+            # Voice-switch mode is ON but not recording → turn it OFF
+            self._voice_continuous = False
+            self._set_voice_mode_ui(False)
         else:
+            # Enter voice-switch mode and start first recording
+            self._voice_continuous = True
+            self._set_voice_mode_ui(True)
             self._create_task(self._do_batch_stt())
 
+    def _set_voice_mode_ui(self, active: bool) -> None:
+        self._mic_btn.setProperty("voicemode", "true" if active else "false")
+        self._mic_btn.setStyle(self._mic_btn.style())
+        tip = "Voice mode ON — press to stop" if active else "Voice input (faster-whisper)"
+        self._mic_btn.setToolTip(tip)
+
+    def _on_mode_toggled(self) -> None:
+        self._local_mode = self._mode_btn.isChecked()
+        if self._local_mode:
+            self._mode_btn.setText("🏠 ローカル")
+            # Mic disabled to avoid STT conflict with autonomous processor
+            self._mic_btn.setEnabled(False)
+            if self._voice_continuous:
+                self._voice_continuous = False
+                self._set_voice_mode_ui(False)
+            self._create_task(self._start_autonomous())
+        else:
+            self._mode_btn.setText("☁ Claude")
+            if self._agent_ready and not self._agent_init_failed:
+                self._mic_btn.setEnabled(True)
+            self._create_task(self._stop_autonomous())
+
+    def _on_cam_btn_clicked(self) -> None:
+        self._camera_on = self._cam_btn.isChecked()
+        if self._camera_on:
+            self._cam_btn.setToolTip("カメラON — 毎ターンLLMに画像送信中（クリックでOFF）")
+        else:
+            self._cam_btn.setToolTip("カメラOFF — クリックでON（毎ターンLLMに画像送信）")
+        logger.info("camera_on toggled: %s", self._camera_on)
+
+    async def _start_autonomous(self) -> None:
+        agent = getattr(self, "_agent", None)
+        if agent is None:
+            self._log.append_line("[error] ローカルモード: エージェント未初期化")
+            return
+        agent_config = getattr(agent, "config", None)
+        idle_cfg = getattr(agent_config, "idle", None)
+        if idle_cfg is None:
+            self._log.append_line("[error] ローカルモード: IDLE設定が見つかりません（.envにIDLE_MODEL等を設定してください）")
+            return
+        camera = getattr(agent, "_camera", None)
+        stt = getattr(agent, "_stt", None)
+        from .autonomous_processor import AutonomousProcessor  # noqa: PLC0415
+        processor = AutonomousProcessor(
+            config=idle_cfg,
+            camera=camera if self._camera_on else None,
+            stt=stt,
+            on_status=self._stream.set_status,
+            on_image=self._camera.update_image,
+        )
+        self._log.append_line("🏠 ローカルモード開始（Ollama自律観察）")
+        self._autonomous_task = self._create_task(processor.run())
+
+    async def _stop_autonomous(self) -> None:
+        if self._autonomous_task and not self._autonomous_task.done():
+            self._autonomous_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._autonomous_task
+        self._autonomous_task = None
+        self._stream.clear_status()
+        self._log.append_line("☁ Claudeモードに戻りました")
+
+    async def _run_ollama_chat(self, user_input: str) -> None:
+        """ローカルモード中のテキスト入力をOllamaに送りストリーム表示する。"""
+        agent = getattr(self, "_agent", None)
+        idle_cfg = getattr(getattr(agent, "config", None), "idle", None)
+        if idle_cfg is None:
+            self._log.append_line("[error] ローカルモード: IDLE設定が見つかりません")
+            return
+        logger.info("ollama_chat: model=%s base_url=%s", idle_cfg.model, idle_cfg.base_url)
+
+        from .backend import OpenAICompatibleBackend  # noqa: PLC0415
+        backend = OpenAICompatibleBackend(
+            api_key="ollama",
+            model=idle_cfg.model,
+            base_url=idle_cfg.base_url,
+            tools_mode="prompt",
+        )
+
+        self._agent_running = True
+        self._set_turn_ui_state(True)
+        self._stream.set_status(f"🦙 {idle_cfg.model}…")
+        try:
+            def _on_text(chunk: str) -> None:
+                self._stream.clear_status()
+                self._stream.append_chunk(chunk)
+
+            await asyncio.wait_for(
+                backend.stream_turn(
+                    system="あなたは親しみやすいAIコンパニオンです。",
+                    messages=[{"role": "user", "content": user_input}],
+                    tools=[],
+                    max_tokens=512,
+                    on_text=_on_text,
+                ),
+                timeout=60.0,
+            )
+            response = self._stream.commit_and_clear().strip()
+            if response:
+                logger.info("ollama_chat: response %d chars", len(response))
+                self._log.append_line(f"[{self._agent_display_name}] {response}")
+            else:
+                self._log.append_line("[error] Ollamaから空の返答でした")
+        except asyncio.TimeoutError:
+            self._stream.commit_and_clear()
+            self._log.append_line("[error] Ollama がタイムアウトしました（60秒）。自律観察と競合している可能性があります")
+        except asyncio.CancelledError:
+            self._stream.commit_and_clear()
+        except Exception as exc:
+            logger.exception("Ollama chat error")
+            self._log.append_line(f"[error] Ollama: {exc}")
+        finally:
+            self._agent_running = False
+            self._set_turn_ui_state(False)
+            self._stream.clear_status()
+
     async def _do_batch_stt(self) -> None:
-        """Record until mic button is pressed again, then transcribe and submit."""
+        """Record until mic button is pressed again (or VAD stops), transcribe and submit."""
         agent = getattr(self, "_agent", None)
         stt = getattr(agent, "_stt", None) if agent else None
         if stt is None:
@@ -1464,6 +1630,7 @@ class FamiliarWindow(QMainWindow):
         self._batch_stt_recording = True
         self._mic_btn.setEnabled(True)
         self._mic_btn.setProperty("recording", "true")
+        self._mic_btn.setProperty("voicemode", "false")
         self._mic_btn.setStyle(self._mic_btn.style())
         self._mic_btn.setText("⏹")
         self._stream.set_status("🎙 Recording… (click ⏹ to stop)")
@@ -1478,6 +1645,8 @@ class FamiliarWindow(QMainWindow):
             self._batch_stt_stop = None
             self._mic_btn.setEnabled(True)
             self._mic_btn.setProperty("recording", "false")
+            if self._voice_continuous:
+                self._mic_btn.setProperty("voicemode", "true")
             self._mic_btn.setStyle(self._mic_btn.style())
             self._mic_btn.setText("🎙")
             self._stream.clear_status()
@@ -1485,8 +1654,14 @@ class FamiliarWindow(QMainWindow):
         if text.strip():
             self._log.append_line(f"[{self._companion_display_name}] {text}")
             self._input_queue.put_nowait(text)
+            # _process_queue will auto-restart listening after the agent responds
         else:
+            # Nothing detected: restart listening immediately if voice mode is still on
             self._stream.set_status("(No speech detected)")
+            if self._voice_continuous and not self._closing:
+                await asyncio.sleep(0.5)
+                if self._voice_continuous and not self._batch_stt_recording and not self._closing:
+                    self._create_task(self._do_batch_stt())
 
     def _on_realtime_stt_partial(self, text: str) -> None:
         """Display partial STT transcript while idle."""
@@ -1609,8 +1784,25 @@ class FamiliarWindow(QMainWindow):
                     continue
                 if not getattr(self, "_agent_ready", True):
                     continue
-                # Skip desire-driven turns when auto_desire is disabled (default OFF)
+
+                # Idle reflection mode: switch to Ollama after N minutes of inactivity
                 agent_config = getattr(getattr(self, "_agent", None), "config", None)
+                idle_cfg = getattr(agent_config, "idle", None)
+                if (
+                    idle_cfg is not None
+                    and idle_cfg.enabled
+                    and not self._local_mode  # skip when autonomous processor is running
+                    and not self._agent_running
+                    and (now - last_interaction) > idle_cfg.after_minutes * 60
+                    and (self._idle_task is None or self._idle_task.done())
+                ):
+                    from .idle_processor import IdleProcessor
+                    processor = IdleProcessor(idle_cfg)
+                    self._idle_task = self._create_task(processor.run())
+                    self._stream.set_status("💭")
+                    logger.info("idle: reflection mode started")
+
+                # Skip desire-driven turns when auto_desire is disabled (default OFF)
                 if agent_config is not None and not getattr(agent_config, "auto_desire", False):
                     continue
                 if not should_fire_idle_desire(
@@ -1641,6 +1833,9 @@ class FamiliarWindow(QMainWindow):
 
             if text is None:
                 break
+            if self._local_mode:
+                await self._run_ollama_chat(text)
+                continue
             while (
                 not getattr(self, "_agent_ready", True)
                 and getattr(self, "_agent", None) is None
@@ -1651,6 +1846,18 @@ class FamiliarWindow(QMainWindow):
             if not getattr(self, "_agent_ready", True) and getattr(self, "_agent", None) is None:
                 break
             last_interaction = time.time()
+
+            # Cancel idle reflection if running
+            if self._idle_task and not self._idle_task.done():
+                self._idle_task.cancel()
+                try:
+                    await self._idle_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                self._idle_task = None
+                self._stream.clear_status()
+                logger.info("idle: reflection mode cancelled (user spoke)")
+
             logger.debug(
                 "GUI dequeued input (remaining queue=%d, running=%s)",
                 self._input_queue.qsize(),
@@ -1658,10 +1865,30 @@ class FamiliarWindow(QMainWindow):
             )
             await self._run_agent(text)
 
+            # Voice-switch mode: auto-restart mic after agent finishes speaking
+            if self._voice_continuous and not self._closing and not self._batch_stt_recording:
+                await asyncio.sleep(0.4)
+                if self._voice_continuous and not self._closing and not self._batch_stt_recording:
+                    self._create_task(self._do_batch_stt())
+
     async def _run_agent(self, user_input: str, inner_voice: str = "") -> None:
         if self._agent is None:
             self._stream.set_status(self._startup_status)
             return
+        camera_snap: str | None = None
+        if self._camera_on:
+            cam = getattr(self._agent, "_camera", None)
+            if cam is not None:
+                try:
+                    snap, _ = await cam.capture()
+                    if snap:
+                        camera_snap = snap
+                        self._camera.update_image(snap)
+                        logger.info("camera_snapshot: attached %d chars", len(snap))
+                    else:
+                        logger.warning("camera_snapshot: capture() returned None")
+                except Exception as exc:
+                    logger.warning("camera_snapshot: capture failed: %s", exc)
         turn_started = time.perf_counter()
         self._agent_running = True
         self._cancel_requested = False
@@ -1748,6 +1975,7 @@ class FamiliarWindow(QMainWindow):
             self._agent_task = self._create_task(
                 self._agent.run(
                     user_input,
+                    camera_snapshot=camera_snap,
                     on_action=on_action,
                     on_text=on_text,
                     on_image=on_image,
@@ -1897,6 +2125,10 @@ class FamiliarWindow(QMainWindow):
             self._look_preview_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._look_preview_task
+        if self._autonomous_task and not self._autonomous_task.done():
+            self._autonomous_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._autonomous_task
         self._input_queue.put_nowait(None)
         if self._queue_task and not self._queue_task.done():
             self._queue_task.cancel()

@@ -132,8 +132,6 @@ class TTSTool:
         # "local" = PC speaker only, "remote" = camera speaker only, "both" = both simultaneously
         self.output = output
         self._voice_guard = voice_guard or get_shared_voice_guard()
-        # Serialize concurrent say() calls so audio never overlaps
-        self._lock = asyncio.Lock()
         self._say_voice = say_voice
         self._say_rate = say_rate
         # TTS provider: "macos" | "voicevox" | "elevenlabs"
@@ -176,8 +174,6 @@ class TTSTool:
 
         output: "local" = PC speaker, "remote" = camera speaker (go2rtc), "both" = both.
                 Defaults to self.output when not specified.
-
-        Concurrent calls are serialized via self._lock so audio never overlaps.
         """
         if output is None:
             output = self.output
@@ -201,76 +197,79 @@ class TTSTool:
         if len(text) > 200:
             text = text[:197] + "..."
 
-        async with self._lock:
-            voice_guard = getattr(self, "_voice_guard", None)
-            if voice_guard is None:
-                voice_guard = get_shared_voice_guard()
-                self._voice_guard = voice_guard
-            played_via: list[str] = []
-            tmp_path: str | None = None
-            voice_guard.on_tts_start(text)
-            try:
-                if self.provider == "voicevox":
-                    try:
-                        audio_data = await self._call_voicevox(text)
-                    except Exception as e:
-                        logger.error("VOICEVOX TTS failed: %s", e)
-                        return f"VOICEVOX TTS failed: {e}"
-                    tmp_path = _write_tmp_audio(audio_data, suffix=".wav")
+        logger.debug("TTS say(): provider=%s output=%s text=%r", self.provider, output, text[:40])
+
+        voice_guard = self._voice_guard
+        played_via: list[str] = []
+        tmp_path: str | None = None
+        voice_guard.on_tts_start(text)
+        try:
+            if self.provider == "voicevox":
+                try:
+                    logger.debug("TTS: calling VOICEVOX for %d chars", len(text))
+                    audio_data = await self._call_voicevox(text)
+                    logger.debug("TTS: VOICEVOX returned %d bytes", len(audio_data))
+                except Exception as e:
+                    logger.error("VOICEVOX TTS failed: %s", e)
+                    return f"VOICEVOX TTS failed: {e}"
+                tmp_path = _write_tmp_audio(audio_data, suffix=".wav")
+            else:
+                # elevenlabs (or macos provider with remote/both output)
+                import aiohttp
+                url = f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}?output_format=pcm_16000"
+                headers = {"xi-api-key": self.api_key, "Content-Type": "application/json"}
+                payload = {
+                    "text": text,
+                    "model_id": "eleven_v3",
+                    "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+                }
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(url, json=payload, headers=headers) as resp:
+                        if resp.status != 200:
+                            err = await resp.text()
+                            return f"TTS API failed ({resp.status}): {err[:80]}"
+                        content_type = resp.headers.get("Content-Type", "")
+                        audio_data = await resp.read()
+
+                is_mp3 = "mpeg" in content_type or audio_data[:3] in (
+                    b"ID3",
+                    b"\xff\xfb",
+                    b"\xff\xf3",
+                )
+                if is_mp3:
+                    tmp_path = _write_tmp_audio(audio_data, suffix=".mp3")
                 else:
-                    # elevenlabs (or macos provider with remote/both output)
-                    import aiohttp
-                    url = f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}?output_format=pcm_16000"
-                    headers = {"xi-api-key": self.api_key, "Content-Type": "application/json"}
-                    payload = {
-                        "text": text,
-                        "model_id": "eleven_v3",
-                        "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
-                    }
-                    async with aiohttp.ClientSession() as session:
-                        async with session.post(url, json=payload, headers=headers) as resp:
-                            if resp.status != 200:
-                                err = await resp.text()
-                                return f"TTS API failed ({resp.status}): {err[:80]}"
-                            content_type = resp.headers.get("Content-Type", "")
-                            audio_data = await resp.read()
+                    tmp_path = _write_pcm_as_wav(audio_data, sample_rate=16000)
 
-                    is_mp3 = "mpeg" in content_type or audio_data[:3] in (
-                        b"ID3",
-                        b"\xff\xfb",
-                        b"\xff\xf3",
-                    )
-                    if is_mp3:
-                        tmp_path = _write_tmp_audio(audio_data, suffix=".mp3")
-                    else:
-                        tmp_path = _write_pcm_as_wav(audio_data, sample_rate=16000)
+            if output in ("remote", "both"):
+                ok, msg = await asyncio.to_thread(
+                    _play_via_go2rtc, tmp_path, self.go2rtc_url, self.go2rtc_stream
+                )
+                if ok:
+                    played_via.append("camera")
+                else:
+                    logger.warning("go2rtc playback failed: %s", msg)
+                    if output == "remote":
+                        return f"TTS remote playback failed: {msg}"
 
-                if output in ("remote", "both"):
-                    ok, msg = await asyncio.to_thread(
-                        _play_via_go2rtc, tmp_path, self.go2rtc_url, self.go2rtc_stream
-                    )
-                    if ok:
-                        played_via.append("camera")
-                    else:
-                        logger.warning("go2rtc playback failed: %s", msg)
-                        if output == "remote":
-                            return f"TTS remote playback failed: {msg}"
+            if output in ("local", "both") or (output == "remote" and not played_via):
+                logger.debug("TTS: calling _play_local(%s)", tmp_path)
+                local_ok = await _play_local(tmp_path)
+                logger.debug("TTS: _play_local returned %s", local_ok)
+                if local_ok:
+                    played_via.append("local")
 
-                if output in ("local", "both") or (output == "remote" and not played_via):
-                    local_ok = await _play_local(tmp_path)
-                    if local_ok:
-                        played_via.append("local")
-
-                if not played_via:
-                    return "TTS playback failed (no working audio player found)"
-                return f"Said: {text[:50]}... (via {', '.join(played_via)})"
-            finally:
-                voice_guard.on_tts_end(text, played=bool(played_via))
-                if tmp_path is not None:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
+            if not played_via:
+                logger.error("TTS: playback failed — no working audio player found")
+                return "TTS playback failed (no working audio player found)"
+            return f"Said: {text[:50]}... (via {', '.join(played_via)})"
+        finally:
+            voice_guard.on_tts_end(text, played=bool(played_via))
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def get_tool_definitions(self) -> list[dict]:
         return [
