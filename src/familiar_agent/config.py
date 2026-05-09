@@ -112,9 +112,17 @@ class TTSConfig:
     # Audio output routing: "local" = PC speaker only, "remote" = camera speaker only,
     # "both" = camera speaker + PC speaker simultaneously.
     output: str = field(default_factory=lambda: os.environ.get("TTS_OUTPUT", "local"))
-    # macOS `say` options (only used when output == "local")
+    # macOS `say` options (only used when provider == "macos")
     say_voice: str = field(default_factory=lambda: os.environ.get("SAY_VOICE", ""))
     say_rate: str = field(default_factory=lambda: os.environ.get("SAY_RATE", ""))
+    # TTS provider: "macos" (default) | "voicevox" | "elevenlabs"
+    provider: str = field(default_factory=lambda: os.environ.get("TTS_PROVIDER", "macos"))
+    voicevox_url: str = field(
+        default_factory=lambda: os.environ.get("VOICEVOX_URL", "http://localhost:50021")
+    )
+    voicevox_speaker: int = field(
+        default_factory=lambda: int(os.environ.get("VOICEVOX_SPEAKER", "1"))
+    )
 
 
 @dataclass
@@ -134,6 +142,13 @@ class STTConfig:
         default_factory=lambda: os.environ.get("ELEVENLABS_API_KEY", "")
     )
     language: str = field(default_factory=lambda: os.environ.get("STT_LANGUAGE", "ja"))
+
+
+@dataclass
+class WeatherConfig:
+    city: str = field(default_factory=lambda: os.environ.get("WEATHER_CITY", "Kyoto"))
+    lat: float = field(default_factory=lambda: float(os.environ.get("WEATHER_LAT", "35.0116")))
+    lon: float = field(default_factory=lambda: float(os.environ.get("WEATHER_LON", "135.7681")))
 
 
 @dataclass
@@ -228,3 +243,4 @@ class AgentConfig:
     stt: STTConfig = field(default_factory=STTConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     coding: CodingConfig = field(default_factory=CodingConfig)
+    weather: WeatherConfig = field(default_factory=WeatherConfig)

@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CHANNELS = 1  # mono
+_SILENCE_THRESHOLD = 0.01  # RMS below this = silence
+_SILENCE_TIMEOUT = 1.5     # seconds of silence before auto-stop
+_MIN_RECORD_SECS = 0.5     # minimum recording time before silence detection kicks in
 
 # Singleton model instance — loaded once, reused across calls
 _whisper_model = None
@@ -164,11 +167,21 @@ class STTTool:
                     dtype="float32",
                 ) as stream:
                     logger.info("STT: recording from local mic at %dHz...", sample_rate)
+                    import numpy as np
                     start = time.time()
+                    last_speech = time.time()
                     while not stop_event.is_set() and time.time() - start < 60:
                         chunk, _ = stream.read(1024)
                         chunks.append(chunk)
-                        time.sleep(0.01)  # yield slightly; this is already in a thread
+                        rms = float(np.sqrt(np.mean(chunk ** 2)))
+                        if rms >= _SILENCE_THRESHOLD:
+                            last_speech = time.time()
+                        elapsed = time.time() - start
+                        if (elapsed > _MIN_RECORD_SECS
+                                and time.time() - last_speech > _SILENCE_TIMEOUT):
+                            logger.info("STT: silence detected, auto-stopping")
+                            stop_event.set()
+                        time.sleep(0.01)
         except sd.PortAudioError as e:
             logger.warning("STT: %s", describe_sounddevice_input_failure(e))
             return None

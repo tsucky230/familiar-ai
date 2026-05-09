@@ -121,6 +121,9 @@ class TTSTool:
         voice_guard: VoiceLoopGuard | None = None,
         say_voice: str = "",
         say_rate: str = "",
+        provider: str = "macos",
+        voicevox_url: str = "http://localhost:50021",
+        voicevox_speaker: int = 1,
     ) -> None:
         self.api_key = api_key
         self.voice_id = voice_id
@@ -133,11 +136,43 @@ class TTSTool:
         self._lock = asyncio.Lock()
         self._say_voice = say_voice
         self._say_rate = say_rate
+        # TTS provider: "macos" | "voicevox" | "elevenlabs"
+        self.provider = provider
+        self.voicevox_url = voicevox_url
+        self.voicevox_speaker = voicevox_speaker
         # Ensure go2rtc is running at startup
         _ensure_go2rtc(self.go2rtc_url)
 
+    async def _call_voicevox(self, text: str) -> bytes:
+        """Generate WAV audio from VOICEVOX local API."""
+        return await asyncio.to_thread(self._call_voicevox_sync, text)
+
+    def _call_voicevox_sync(self, text: str) -> bytes:
+        """Synchronous VOICEVOX HTTP calls (run in a thread)."""
+        import json as _json
+        from urllib.parse import quote as _quote
+
+        query_url = f"{self.voicevox_url}/audio_query?text={_quote(text)}&speaker={self.voicevox_speaker}"
+        synth_url = f"{self.voicevox_url}/synthesis?speaker={self.voicevox_speaker}"
+
+        req = urllib.request.Request(query_url, method="POST", data=b"")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"VOICEVOX audio_query failed ({resp.status})")
+            query = _json.loads(resp.read())
+
+        body = _json.dumps(query).encode()
+        req2 = urllib.request.Request(
+            synth_url, data=body, method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req2, timeout=30) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"VOICEVOX synthesis failed ({resp.status})")
+            return resp.read()
+
     async def say(self, text: str, output: str | None = None) -> str:
-        """Speak text aloud via ElevenLabs.
+        """Speak text aloud.
 
         output: "local" = PC speaker, "remote" = camera speaker (go2rtc), "both" = both.
                 Defaults to self.output when not specified.
@@ -146,16 +181,15 @@ class TTSTool:
         """
         if output is None:
             output = self.output
-        if output == "local":
+
+        # macOS say: only when provider is macos and output is local
+        if self.provider == "macos" and output == "local":
             try:
-                import subprocess
                 cmd = ["say"]
-                voice = getattr(self, "_say_voice", "") or ""
-                rate = getattr(self, "_say_rate", "") or ""
-                if voice:
-                    cmd += ["-v", voice]
-                if rate:
-                    cmd += ["-r", rate]
+                if self._say_voice:
+                    cmd += ["-v", self._say_voice]
+                if self._say_rate:
+                    cmd += ["-r", self._say_rate]
                 cmd.append(text)
                 subprocess.run(cmd, check=True)
                 return f"Said locally via macOS: {text[:50]}"
@@ -163,18 +197,9 @@ class TTSTool:
                 import traceback
                 traceback.print_exc()
                 return f"Local TTS execute failed: {str(e)}"
-        import aiohttp
 
         if len(text) > 200:
             text = text[:197] + "..."
-
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}?output_format=pcm_16000"
-        headers = {"xi-api-key": self.api_key, "Content-Type": "application/json"}
-        payload = {
-            "text": text,
-            "model_id": "eleven_v3",
-            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
-        }
 
         async with self._lock:
             voice_guard = getattr(self, "_voice_guard", None)
@@ -185,25 +210,40 @@ class TTSTool:
             tmp_path: str | None = None
             voice_guard.on_tts_start(text)
             try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.post(url, json=payload, headers=headers) as resp:
-                        if resp.status != 200:
-                            err = await resp.text()
-                            return f"TTS API failed ({resp.status}): {err[:80]}"
-                        content_type = resp.headers.get("Content-Type", "")
-                        audio_data = await resp.read()
-
-                # ElevenLabs may return MP3 even when PCM was requested (model-dependent).
-                # Detect by content-type and save to the correct format.
-                is_mp3 = "mpeg" in content_type or audio_data[:3] in (
-                    b"ID3",
-                    b"\xff\xfb",
-                    b"\xff\xf3",
-                )
-                if is_mp3:
-                    tmp_path = _write_tmp_audio(audio_data, suffix=".mp3")
+                if self.provider == "voicevox":
+                    try:
+                        audio_data = await self._call_voicevox(text)
+                    except Exception as e:
+                        logger.error("VOICEVOX TTS failed: %s", e)
+                        return f"VOICEVOX TTS failed: {e}"
+                    tmp_path = _write_tmp_audio(audio_data, suffix=".wav")
                 else:
-                    tmp_path = _write_pcm_as_wav(audio_data, sample_rate=16000)
+                    # elevenlabs (or macos provider with remote/both output)
+                    import aiohttp
+                    url = f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}?output_format=pcm_16000"
+                    headers = {"xi-api-key": self.api_key, "Content-Type": "application/json"}
+                    payload = {
+                        "text": text,
+                        "model_id": "eleven_v3",
+                        "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+                    }
+                    async with aiohttp.ClientSession() as session:
+                        async with session.post(url, json=payload, headers=headers) as resp:
+                            if resp.status != 200:
+                                err = await resp.text()
+                                return f"TTS API failed ({resp.status}): {err[:80]}"
+                            content_type = resp.headers.get("Content-Type", "")
+                            audio_data = await resp.read()
+
+                    is_mp3 = "mpeg" in content_type or audio_data[:3] in (
+                        b"ID3",
+                        b"\xff\xfb",
+                        b"\xff\xf3",
+                    )
+                    if is_mp3:
+                        tmp_path = _write_tmp_audio(audio_data, suffix=".mp3")
+                    else:
+                        tmp_path = _write_pcm_as_wav(audio_data, sample_rate=16000)
 
                 if output in ("remote", "both"):
                     ok, msg = await asyncio.to_thread(
@@ -394,19 +434,18 @@ async def _play_local(tmp_path: str) -> bool:
         afplay = shutil.which("afplay")
         if afplay:
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    afplay,
-                    tmp_path,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.PIPE,
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    [afplay, tmp_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                 )
-                _, stderr = await proc.communicate()
-                if proc.returncode == 0:
+                if result.returncode == 0:
                     return True
                 logger.warning(
                     "afplay failed (exit %d): %s",
-                    proc.returncode,
-                    stderr.decode(errors="replace")[:120],
+                    result.returncode,
+                    result.stderr.decode(errors="replace")[:120],
                 )
             except (FileNotFoundError, OSError) as e:
                 logger.warning("Could not launch afplay: %s", e)

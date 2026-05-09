@@ -46,7 +46,9 @@ def load_app_bootstrap(env_path: Path | None = None) -> AppBootstrap:
         raw = path.read_text(encoding="utf-8")
         legacy_detected = "ANTHROPIC_API_KEY=" in raw or "ANTHROPIC_MODEL=" in raw
         migrated, messages = migrate_legacy_env_file(path)
-        load_dotenv(path, override=True)
+        # override=False: 既存の環境変数（シェルやスクリプトから設定）を優先し、
+        # .env は未設定項目のデフォルト値として使う。
+        load_dotenv(path, override=False)
 
     inject_keychain_secrets()
 

@@ -53,6 +53,7 @@ from .tools.tom import ToMTool
 from .tools.mobility import MobilityTool
 from .tools.stt import STTTool
 from .tools.tts import TTSTool
+from .tools.weather import WeatherTool
 from ._i18n import _t
 from .mcp_client import MCPClientManager, _resolve_config_path
 
@@ -687,6 +688,7 @@ class EmbodiedAgent:
         self._mobility: MobilityTool | None = None
         self._tts: TTSTool | None = None
         self._stt: STTTool | None = None
+        self._weather: WeatherTool | None = None
         self._me_md: str = self._load_me_md()  # loaded once; restart to pick up changes
         self._memory = ObservationMemory()
         self._memory_worker = MemoryJobWorker(self._memory)
@@ -987,6 +989,9 @@ class EmbodiedAgent:
             output=tts.output,
             say_voice=tts.say_voice,
             say_rate=tts.say_rate,
+            provider=tts.provider,
+            voicevox_url=tts.voicevox_url,
+            voicevox_speaker=tts.voicevox_speaker,
         )
 
         cfg_path = _resolve_config_path()
@@ -1001,6 +1006,9 @@ class EmbodiedAgent:
             f"rtsp://{cam.username}:{cam.password}@{cam.host}:554/stream1" if cam.host else ""
         )
         self._stt = STTTool(language=stt_cfg.language, rtsp_url=rtsp_url)
+
+        wx = self.config.weather
+        self._weather = WeatherTool(lat=wx.lat, lon=wx.lon, city=wx.city)
 
         # World model: persistent scene entity tracker (Phase 1)
         # Reuses the same SQLite DB as ObservationMemory via a separate connection.
@@ -1027,6 +1035,8 @@ class EmbodiedAgent:
         defs.extend(self._memory_tool.get_tool_definitions())
         defs.extend(self._tom_tool.get_tool_definitions())
         defs.extend(self._coding.get_tool_definitions())
+        if self._weather:
+            defs.extend(self._weather.get_tool_definitions())
         if self._mcp:
             defs.extend(self._mcp.get_tool_definitions())
         return defs
@@ -1057,6 +1067,8 @@ class EmbodiedAgent:
             return await self._tom_tool.call(name, tool_input)
         elif name in coding_tools:
             return await self._coding.call(name, tool_input)
+        elif name == "get_weather" and self._weather:
+            return await self._weather.call(name, tool_input)
         elif self._mcp:
             # Wait for background MCP init if still running
             mcp_task = getattr(self, "_mcp_start_task", None)

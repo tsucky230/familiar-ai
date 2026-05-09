@@ -1445,6 +1445,10 @@ class FamiliarWindow(QMainWindow):
         if self._batch_stt_recording:
             if self._batch_stt_stop:
                 self._batch_stt_stop.set()
+            # Immediately show transcribing state so user knows stop was received
+            self._mic_btn.setEnabled(False)
+            self._mic_btn.setText("…")
+            self._stream.set_status("⟳ Transcribing…")
         else:
             self._create_task(self._do_batch_stt())
 
@@ -1458,6 +1462,7 @@ class FamiliarWindow(QMainWindow):
 
         self._batch_stt_stop = asyncio.Event()
         self._batch_stt_recording = True
+        self._mic_btn.setEnabled(True)
         self._mic_btn.setProperty("recording", "true")
         self._mic_btn.setStyle(self._mic_btn.style())
         self._mic_btn.setText("⏹")
@@ -1471,6 +1476,7 @@ class FamiliarWindow(QMainWindow):
         finally:
             self._batch_stt_recording = False
             self._batch_stt_stop = None
+            self._mic_btn.setEnabled(True)
             self._mic_btn.setProperty("recording", "false")
             self._mic_btn.setStyle(self._mic_btn.style())
             self._mic_btn.setText("🎙")
