@@ -36,6 +36,19 @@ if ! curl -sf http://localhost:11434/api/version &>/dev/null; then
 fi
 
 # ── 3. familiar-ai 起動 ────────────────────────────────────────
+# .env を bash レベルで読み込む（Python の dotenv より先に確定させる）
+if [ -f .env ]; then
+    while IFS= read -r line; do
+        [[ "$line" =~ ^[[:space:]]*# ]] && continue   # コメント行スキップ
+        [[ -z "${line// }" ]] && continue              # 空行スキップ
+        key="${line%%=*}"
+        value="${line#*=}"
+        value="${value%%#*}"                           # インラインコメント除去
+        value="${value%"${value##*[![:space:]]}"}"     # 末尾空白除去
+        [[ "$key" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] && export "$key"="$value"
+    done < .env
+fi
+
 export PLATFORM=anthropic
 
 echo "familiar-ai を Claude API で起動します..."

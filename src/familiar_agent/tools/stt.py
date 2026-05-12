@@ -1,23 +1,26 @@
-"""Speech-to-Text tool using faster-whisper (local model).
+"""Speech-to-Text tool using faster-whisper or whisper.cpp CLI (local model).
 
 Records audio from:
 1. Local PC microphone (via sounddevice) — primary
 2. Camera RTSP stream (via PyAV) — fallback when no mic is available
 
-Transcription is done locally via faster_whisper.WhisperModel.
+Transcription backend is selected by STT_TYPE env var:
+  faster-whisper (default) — Python faster_whisper library
+  whisper-cpp              — whisper.cpp CLI (WHISPER_CPP_PATH + WHISPER_CPP_MODEL)
 """
 
 from __future__ import annotations
 
 import asyncio
-import io
-import logging
-import time
-from typing import TYPE_CHECKING
-
 import contextlib
 import ctypes
+import io
+import logging
 import os
+import subprocess
+import tempfile
+import time
+from typing import TYPE_CHECKING
 
 from .mic import describe_sounddevice_input_failure
 
@@ -27,7 +30,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CHANNELS = 1  # mono
-_SILENCE_THRESHOLD = 0.01  # RMS below this = silence
+_SILENCE_THRESHOLD = 0.035  # RMS below this = silence
 _SILENCE_TIMEOUT = 1.5     # seconds of silence before auto-stop
 _MIN_RECORD_SECS = 0.5     # minimum recording time before silence detection kicks in
 
@@ -136,6 +139,9 @@ class STTTool:
         if not audio_bytes:
             return ""
 
+        stt_type = os.environ.get("STT_TYPE", "faster-whisper").strip()
+        if stt_type == "whisper-cpp":
+            return await self._transcribe_whisper_cpp(audio_bytes)
         return await self._transcribe_faster_whisper(audio_bytes)
 
     # ── recording helpers ─────────────────────────────────────────────────
@@ -263,6 +269,69 @@ class STTTool:
 
     # ── transcription ─────────────────────────────────────────────────────
 
+    async def _transcribe_whisper_cpp(self, audio_bytes: bytes) -> str:
+        """Transcribe audio using the whisper.cpp CLI binary."""
+        if not audio_bytes:
+            return ""
+
+        cli = os.environ.get(
+            "WHISPER_CPP_PATH",
+            "/Users/tsucky/devs/whisper.cpp/build/bin/whisper-cli",
+        )
+        model = os.environ.get("WHISPER_CPP_MODEL", "")
+        if not model:
+            logger.error("STT: WHISPER_CPP_MODEL not set")
+            return ""
+        if not os.path.isfile(cli):
+            logger.error("STT: whisper-cli not found at %s", cli)
+            return ""
+        if not os.path.isfile(model):
+            logger.error("STT: whisper.cpp model not found at %s", model)
+            return ""
+
+        def _run() -> str:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                wav_path = os.path.join(tmpdir, "audio.wav")
+                out_base = os.path.join(tmpdir, "out")
+                with open(wav_path, "wb") as f:
+                    f.write(audio_bytes)
+
+                cmd = [
+                    cli,
+                    "-m", model,
+                    "-f", wav_path,
+                    "-l", self._language or "ja",
+                    "-otxt",
+                    "-of", out_base,
+                    "--no-speech-thold", "0.6",
+                    "--entropy-thold", "2.4",
+                    "--logprob-thold", "-1.0",
+                ]
+                try:
+                    result = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    if result.returncode != 0:
+                        logger.warning("STT: whisper-cli exited %d", result.returncode)
+                        return ""
+                    txt_path = out_base + ".txt"
+                    if not os.path.isfile(txt_path):
+                        logger.warning("STT: whisper-cli produced no output file")
+                        return ""
+                    text = open(txt_path, encoding="utf-8").read().strip()
+                    logger.info("STT: whisper-cpp transcribed %d chars", len(text))
+                    return text
+                except subprocess.TimeoutExpired:
+                    logger.warning("STT: whisper-cli timed out")
+                    return ""
+                except Exception as e:
+                    logger.warning("STT: whisper-cli failed: %s", e)
+                    return ""
+
+        return await asyncio.to_thread(_run)
+
     async def _transcribe_faster_whisper(self, audio_bytes: bytes) -> str:
         """Transcribe audio using the local faster-whisper model."""
         if not audio_bytes:
@@ -284,6 +353,9 @@ class STTTool:
                         language=self._language if self._language else None,
                         condition_on_previous_text=False,
                         beam_size=5,
+                        no_speech_threshold=0.6,
+                        compression_ratio_threshold=1.8,
+                        log_prob_threshold=-0.8,
                     )
                     text = "".join(seg.text for seg in segments).strip()
                     logger.info(

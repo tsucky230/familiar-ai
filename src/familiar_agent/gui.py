@@ -756,6 +756,53 @@ class SettingsDialog(QDialog):
                 form.addRow(self._form_label(field.label), widget)
             tabs.addTab(tab, _t(SECTION_LABELS[section]))
 
+        if not setup_mode:
+            diag_tab = QWidget()
+            diag_tab.setStyleSheet("background: transparent;")
+            diag_vbox = QVBoxLayout(diag_tab)
+            diag_vbox.setContentsMargins(16, 16, 16, 16)
+            diag_vbox.setSpacing(10)
+
+            self._diag_headline = QLabel("")
+            self._diag_headline.setStyleSheet(
+                f"color: {_TEXT_PRIMARY}; font-size: {_px(13)}px; font-weight: 700; background: transparent;"
+            )
+            self._diag_detail = QLabel("")
+            self._diag_detail.setWordWrap(True)
+            self._diag_detail.setStyleSheet(
+                f"color: {_TEXT_SECONDARY}; font-size: {_px(11)}px; background: transparent;"
+            )
+            self._diag_readiness = QLabel("")
+            self._diag_readiness.setWordWrap(True)
+            self._diag_readiness.setStyleSheet(
+                f"color: {_TEXT_SECONDARY}; font-size: {_px(10)}px; background: transparent;"
+                f"font-family: 'Cascadia Mono', 'Consolas', monospace;"
+            )
+            self._diag_error = QLabel("")
+            self._diag_error.setWordWrap(True)
+            self._diag_error.setStyleSheet("color: #c13f4d; font-size: 12px; background: transparent;")
+            diag_vbox.addWidget(self._diag_headline)
+            diag_vbox.addWidget(self._diag_detail)
+            diag_vbox.addWidget(self._diag_readiness)
+            diag_vbox.addWidget(self._diag_error)
+
+            diag_btns = QHBoxLayout()
+            diag_btns.setSpacing(8)
+            for label, slot in (
+                ("Copy diagnostics", self._on_copy_diag),
+                ("Test API", self._on_test_api),
+                ("Test camera", self._on_test_camera),
+                ("Test STT", self._on_test_stt),
+            ):
+                b = QPushButton(label)
+                b.clicked.connect(slot)
+                diag_btns.addWidget(b)
+            diag_btns.addStretch()
+            diag_vbox.addLayout(diag_btns)
+            diag_vbox.addStretch()
+            tabs.addTab(diag_tab, "診断")
+            tabs.currentChanged.connect(lambda _: self._refresh_diag())
+
         # Buttons
         btn_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -848,6 +895,38 @@ class SettingsDialog(QDialog):
         for field in iter_setting_fields(setup_mode=False):
             values.setdefault(field.attr, cast(str | bool, getattr(self._setup, field.attr)))
         return SetupConfig(**cast(dict[str, Any], values))
+
+    def _refresh_diag(self) -> None:
+        win = self.parent()
+        if win is None or not hasattr(win, "_refresh_status_card"):
+            return
+        snapshot = build_gui_diagnostics(win)
+        self._diag_headline.setText(snapshot.headline)
+        self._diag_detail.setText(snapshot.detail)
+        self._diag_readiness.setText(
+            f"{snapshot.readiness}\nqueue={snapshot.queue_backlog} | stt_connected={snapshot.realtime_stt_connected}"
+        )
+        self._diag_error.setText(f"Last error: {snapshot.last_error}" if snapshot.last_error else "")
+
+    def _on_copy_diag(self) -> None:
+        win = self.parent()
+        if win is not None and hasattr(win, "_copy_diagnostics"):
+            win._copy_diagnostics()
+
+    def _on_test_api(self) -> None:
+        win = self.parent()
+        if win is not None and hasattr(win, "_create_task") and hasattr(win, "_run_backend_test"):
+            win._create_task(win._run_backend_test())
+
+    def _on_test_camera(self) -> None:
+        win = self.parent()
+        if win is not None and hasattr(win, "_create_task") and hasattr(win, "_run_camera_test"):
+            win._create_task(win._run_camera_test())
+
+    def _on_test_stt(self) -> None:
+        win = self.parent()
+        if win is not None and hasattr(win, "_create_task") and hasattr(win, "_run_stt_test"):
+            win._create_task(win._run_stt_test())
 
 
 def _set_combo(combo: QComboBox, value: str) -> None:
@@ -1216,6 +1295,8 @@ class FamiliarWindow(QMainWindow):
         status_actions.addWidget(self._test_stt_btn)
         status_actions.addStretch()
         status_layout.addLayout(status_actions)
+        self._status_card = status_card
+        status_card.setVisible(False)  # 通常時は非表示（設定画面の診断タブで確認）
         left_layout.addWidget(status_card)
 
         # Chat log
@@ -1274,6 +1355,7 @@ class FamiliarWindow(QMainWindow):
         self._send_btn = QPushButton("⬆")
         self._send_btn.setFixedSize(60, 60)
         self._send_btn.setObjectName("sendBtn")
+        self._send_btn.setToolTip("送信 (Enter)")
         self._send_btn.setStyleSheet(
             f"QPushButton#sendBtn {{"
             f" background: qlineargradient(x1:0,y1:0,x2:1,y2:1,"
@@ -1288,31 +1370,17 @@ class FamiliarWindow(QMainWindow):
             f"QPushButton#sendBtn:disabled {{"
             f" background: rgba(127,115,148,0.15); color: {_TEXT_SECONDARY};"
             f"}}"
-        )
-        self._send_btn.clicked.connect(self._on_send)
-        input_row.addWidget(self._send_btn)
-
-        self._stop_btn = QPushButton("■")
-        self._stop_btn.setFixedSize(60, 60)
-        self._stop_btn.setObjectName("stopBtn")
-        self._stop_btn.setToolTip(_t("gui_cancel_turn_tooltip"))
-        self._stop_btn.setStyleSheet(
-            f"QPushButton#stopBtn {{"
+            f"QPushButton#sendBtn[running='true'] {{"
             f" background: rgba(255,107,115,0.20);"
-            f" border-radius: 30px; border: 1px solid rgba(255,107,115,0.52);"
-            f" font-size: {_px(14)}px; color: #e34f5d;"
+            f" border: 1px solid rgba(255,107,115,0.52);"
+            f" color: #e34f5d;"
             f"}}"
-            f"QPushButton#stopBtn:hover {{"
-            f" background: rgba(255,107,115,0.30); color: #c13f4d;"
-            f"}}"
-            f"QPushButton#stopBtn:disabled {{"
-            f" background: rgba(127,115,148,0.12); color: {_TEXT_SECONDARY};"
-            f" border-color: rgba(127,115,148,0.20);"
+            f"QPushButton#sendBtn[running='true']:hover {{"
+            f" background: rgba(255,107,115,0.35); color: #c13f4d;"
             f"}}"
         )
-        self._stop_btn.setEnabled(False)
-        self._stop_btn.clicked.connect(self._on_cancel_clicked)
-        input_row.addWidget(self._stop_btn)
+        self._send_btn.clicked.connect(self._on_action_btn_clicked)
+        input_row.addWidget(self._send_btn)
         left_layout.addLayout(input_row)
 
         # ── Right panel ─────────────────────────────────────────
@@ -1728,6 +1796,12 @@ class FamiliarWindow(QMainWindow):
         else:
             self._log.append_line("[error] Realtime STT restart unavailable before startup")
 
+    def _on_action_btn_clicked(self) -> None:
+        if self._agent_running:
+            self._cancel_turn(reason="user")
+        else:
+            self._on_send()
+
     def _on_cancel_clicked(self) -> None:
         self._cancel_turn(reason="user")
 
@@ -1753,7 +1827,18 @@ class FamiliarWindow(QMainWindow):
         logger.info("GUI turn cancel requested (%s), queue=%d", reason, self._input_queue.qsize())
 
     def _set_turn_ui_state(self, running: bool) -> None:
-        self._stop_btn.setEnabled(running)
+        if running:
+            self._send_btn.setText("⏹")
+            self._send_btn.setToolTip("返答をキャンセル (Esc)")
+            self._send_btn.setProperty("running", "true")
+            self._send_btn.setEnabled(True)
+        else:
+            self._send_btn.setText("⬆")
+            self._send_btn.setToolTip("送信 (Enter)")
+            self._send_btn.setProperty("running", "false")
+            ready = getattr(self, "_agent_ready", False) and not getattr(self, "_agent_init_failed", False)
+            self._send_btn.setEnabled(ready or self._local_mode)
+        self._send_btn.setStyle(self._send_btn.style())
 
     def _thinking_status_text(self, elapsed_sec: int) -> str:
         """Status line shown while waiting for the first response chunk."""

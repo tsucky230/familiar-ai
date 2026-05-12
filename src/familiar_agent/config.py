@@ -142,6 +142,16 @@ class STTConfig:
         default_factory=lambda: os.environ.get("ELEVENLABS_API_KEY", "")
     )
     language: str = field(default_factory=lambda: os.environ.get("STT_LANGUAGE", "ja"))
+    stt_type: str = field(default_factory=lambda: os.environ.get("STT_TYPE", "faster-whisper"))
+    whisper_cpp_path: str = field(
+        default_factory=lambda: os.environ.get(
+            "WHISPER_CPP_PATH",
+            "/Users/tsucky/devs/whisper.cpp/build/bin/whisper-cli",
+        )
+    )
+    whisper_cpp_model: str = field(
+        default_factory=lambda: os.environ.get("WHISPER_CPP_MODEL", "")
+    )
 
 
 @dataclass

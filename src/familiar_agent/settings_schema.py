@@ -48,6 +48,9 @@ class SetupConfig:
     tts_output: str = "local"
     realtime_stt: bool = False
     stt_language: str = "ja"
+    stt_type: str = "faster-whisper"
+    whisper_cpp_path: str = ""
+    whisper_cpp_model: str = ""
 
     auto_desire: bool = False
     auto_say: bool = True
@@ -212,6 +215,37 @@ SETTINGS_FIELDS: tuple[SettingField, ...] = (
         widget="text",
         default="ja",
         runtime_getter=lambda config: config.stt.language,
+    ),
+    SettingField(
+        env_key="STT_TYPE",
+        attr="stt_type",
+        section="voice",
+        label="STT backend:",
+        widget="combo",
+        default="faster-whisper",
+        options=("faster-whisper", "whisper-cpp"),
+        setup_visible=False,
+        runtime_getter=lambda config: config.stt.stt_type,
+    ),
+    SettingField(
+        env_key="WHISPER_CPP_PATH",
+        attr="whisper_cpp_path",
+        section="voice",
+        label="whisper-cli path:",
+        widget="text",
+        default="",
+        setup_visible=False,
+        runtime_getter=lambda config: config.stt.whisper_cpp_path,
+    ),
+    SettingField(
+        env_key="WHISPER_CPP_MODEL",
+        attr="whisper_cpp_model",
+        section="voice",
+        label="whisper-cpp model:",
+        widget="text",
+        default="",
+        setup_visible=False,
+        runtime_getter=lambda config: config.stt.whisper_cpp_model,
     ),
     SettingField(
         env_key="CAMERA_HOST",

@@ -1,0 +1,15 @@
+FROM llava-phi3:latest
+
+# familiar-ai 最適化版 llava-phi3
+# M3 16GB 向け: KVキャッシュ削減 + Metal GPU フル活用
+
+PARAMETER num_ctx 2048
+PARAMETER num_gpu 99
+PARAMETER num_predict 512
+PARAMETER temperature 0.75
+PARAMETER num_keep 4
+PARAMETER stop <|user|>
+PARAMETER stop <|assistant|>
+PARAMETER stop <|system|>
+PARAMETER stop <|end|>
+PARAMETER stop <|endoftext|>
