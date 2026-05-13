@@ -144,10 +144,7 @@ class STTConfig:
     language: str = field(default_factory=lambda: os.environ.get("STT_LANGUAGE", "ja"))
     stt_type: str = field(default_factory=lambda: os.environ.get("STT_TYPE", "faster-whisper"))
     whisper_cpp_path: str = field(
-        default_factory=lambda: os.environ.get(
-            "WHISPER_CPP_PATH",
-            "/Users/tsucky/devs/whisper.cpp/build/bin/whisper-cli",
-        )
+        default_factory=lambda: os.environ.get("WHISPER_CPP_PATH", "")
     )
     whisper_cpp_model: str = field(
         default_factory=lambda: os.environ.get("WHISPER_CPP_MODEL", "")

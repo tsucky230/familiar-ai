@@ -31,12 +31,23 @@ class CodingTool:
     # ── helpers ────────────────────────────────────────────────────────────
 
     def _resolve(self, path: str) -> Path:
-        """Resolve a path relative to CODING_WORKDIR (or cwd if unset)."""
+        """Resolve a path relative to CODING_WORKDIR (or cwd if unset).
+
+        When CODING_WORKDIR is set, absolute paths are also confined to that
+        directory to prevent path-traversal access to files outside the workspace.
+        """
         p = Path(path)
+        if self._config.workdir:
+            base = Path(self._config.workdir).resolve()
+            candidate = (base / p).resolve() if not p.is_absolute() else p.resolve()
+            try:
+                candidate.relative_to(base)
+            except ValueError:
+                raise ValueError(f"Path outside working directory: {path}")
+            return candidate
         if p.is_absolute():
             return p
-        base = Path(self._config.workdir) if self._config.workdir else Path.cwd()
-        return base / p
+        return Path.cwd() / p
 
     def _workdir(self) -> Path:
         return Path(self._config.workdir) if self._config.workdir else Path.cwd()
@@ -319,6 +330,7 @@ class CodingTool:
 
     async def _bash(self, command: str, timeout: int = 30) -> str:
         cwd = str(self._workdir())
+        _OUTPUT_LIMIT = 50_000  # bytes — prevent runaway output from flooding context
         try:
             proc = await asyncio.create_subprocess_shell(
                 command,
@@ -333,7 +345,11 @@ class CodingTool:
                 await proc.communicate()
                 return f"Command timed out after {timeout}s: {command}"
 
-            output = stdout.decode("utf-8", errors="replace") if stdout else ""
+            raw = stdout or b""
+            truncated = len(raw) > _OUTPUT_LIMIT
+            output = raw[:_OUTPUT_LIMIT].decode("utf-8", errors="replace")
+            if truncated:
+                output += f"\n[output truncated at {_OUTPUT_LIMIT} bytes]"
             rc = proc.returncode or 0
             if rc != 0:
                 return f"Exit {rc}:\n{output}"

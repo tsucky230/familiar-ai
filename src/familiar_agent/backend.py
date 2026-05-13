@@ -728,10 +728,7 @@ class KimiBackend:
             else:
                 flat_messages.append(msg)
 
-        logger.debug(
-            "KimiBackend request messages: %s",
-            json.dumps(flat_messages, ensure_ascii=False, default=str),
-        )
+        logger.debug("KimiBackend request: %d messages", len(flat_messages))
 
         oai_tools = [
             {

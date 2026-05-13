@@ -16,30 +16,44 @@ The codebase is backend-agnostic. Anthropic is supported, but it is no longer th
 
 ```text
 src/familiar_agent/
-├── agent.py              # Main embodied turn loop
-├── appraisal.py          # Low-dimensional affect updates
-├── attention_schema.py   # Recent focus / attention state
-├── backend.py            # LLM backend protocol + implementations
-├── bootstrap.py          # Startup/setup/configured-state handling
-├── concern_engine.py     # Active unfinished concerns
-├── config.py             # Runtime config objects
-├── default_mode.py       # Idle/default-mode memory processing
-├── desires.py            # Autonomous drives + drive selection
-├── diagnostics.py        # GUI diagnostics and connection tests
-├── gui.py                # GTK GUI
-├── heartbeat.py          # Continuation/runtime status logic
-├── interoception.py      # Interoception providers + semantic pressure
-├── main.py               # CLI entry point / mode selection
-├── mental_state.py       # Mental-state bus and JSONL snapshots
-├── meta_monitor.py       # Metacognitive logging + response gating
-├── prediction.py         # Prediction error / agency error
-├── relationship.py       # Longitudinal relationship state
-├── routines.py           # Quiet-hours / routine config helpers
-├── self_narrative.py     # Session-spanning autobiographical narrative
-├── self_state.py         # Persistent latent bodily state
-├── setup.py              # Setup flow, env migration, validation
-├── social_policy.py      # Speech-act classification + response mode
-├── sqlite_migrations.py  # Migration runner
+├── agent.py                  # Main embodied turn loop
+├── appraisal.py              # Low-dimensional affect updates
+├── attention_schema.py       # Recent focus / attention state
+├── autonomous_processor.py   # Scheduled autonomous processing pipeline
+├── backend.py                # LLM backend protocol + implementations
+├── bootstrap.py              # Startup/setup/configured-state handling
+├── camera_discovery.py       # WS-Discovery / mDNS / SSDP camera finder
+├── concern_engine.py         # Active unfinished concerns
+├── config.py                 # Runtime config objects
+├── default_mode.py           # Idle/default-mode memory processing
+├── desires.py                # Autonomous drives + drive selection
+├── diagnostics.py            # GUI diagnostics and connection tests
+├── event_bus.py              # Canonical Event dataclass + JSONL logging
+├── exploration.py            # Curiosity-driven exploration logic
+├── gui.py                    # GTK GUI
+├── heartbeat.py              # Continuation/runtime status logic
+├── idle_processor.py         # Idle-time background task runner
+├── interoception.py          # Interoception providers + semantic pressure
+├── intervention_policy.py    # Autonomous intervention rate limiting
+├── main.py                   # CLI entry point / mode selection
+├── mcp_client.py             # MCP server connections (stdio + SSE)
+├── memory_worker.py          # Background memory consolidation worker
+├── mental_state.py           # Mental-state bus and JSONL snapshots
+├── meta_monitor.py           # Metacognitive logging + response gating
+├── prediction.py             # Prediction error / agency error
+├── realtime_stt_session.py   # ElevenLabs realtime STT WebSocket session
+├── reflect.py                # Self-reflection and narrative update logic
+├── relationship.py           # Longitudinal relationship state
+├── routines.py               # Quiet-hours / routine config helpers
+├── scene.py                  # Entity-level world model + appeared/disappeared events
+├── secrets.py                # OS Keychain secret storage (keyring)
+├── self_narrative.py         # Session-spanning autobiographical narrative
+├── self_state.py             # Persistent latent bodily state
+├── settings_schema.py        # Schema-driven settings metadata for GUI/setup
+├── setup.py                  # Setup flow, env migration, validation
+├── social_policy.py          # Speech-act classification + response mode
+├── sqlite_migrations.py      # Migration runner
+├── tape.py                   # TAPE adaptive planning
 ├── tools/
 │   ├── camera.py
 │   ├── coding.py
@@ -49,10 +63,11 @@ src/familiar_agent/
 │   ├── realtime_stt.py
 │   ├── stt.py
 │   ├── tom.py
-│   └── tts.py
-├── tui.py                # Text UI
-├── voice_guard.py        # TTS/STT loop prevention
-└── workspace.py          # Coalition competition / broadcast
+│   ├── tts.py
+│   └── weather.py
+├── tui.py                    # Text UI
+├── voice_guard.py            # TTS/STT loop prevention
+└── workspace.py              # Coalition competition / broadcast
 ```
 
 ## Runtime architecture

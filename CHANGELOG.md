@@ -7,7 +7,20 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- `tools/coding.py`: cap bash tool output at 50,000 bytes to prevent context flooding
+- `tools/coding.py`: confine `read_file`/`edit_file` absolute paths to `CODING_WORKDIR` when set, blocking path traversal
+- `tools/stt.py`: mask RTSP credentials in log output via `_mask_rtsp_url()`; log only exception type on connection failure
+- `mcp_client.py`: wrap all MCP tool results in `[mcp-result:name]...[/mcp-result]` boundary markers to prevent prompt injection
+- `mcp_client.py`: block dangerous env keys (`PATH`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, etc.) from MCP stdio server config
+- `main.py`: mask API key output in `secret get` by default; add `--reveal` flag for full display
+- `relationship.py`: add `threading.Lock` around `_ensure_db()` to serialize concurrent SQLite access
+- `config.py` / `tools/stt.py`: remove hardcoded developer path from `whisper_cpp_path` default; require explicit `WHISPER_CPP_PATH` env var
+- `backend.py`: replace full message dump in `KimiBackend` debug log with message count only
+
 ### Added
+
 - GitHub Actions-based release automation for the new `develop -> main -> tag` flow, including a manual release PR workflow and an automatic tag/release workflow on `main`
 - Bootstrap-based startup recovery for missing or legacy `.env` files, including shared setup persistence and `ANTHROPIC_* -> PLATFORM/API_KEY/MODEL` migration support
 - Schema-driven settings metadata that powers both the GUI settings dialog and the first-run setup wizard from one definition

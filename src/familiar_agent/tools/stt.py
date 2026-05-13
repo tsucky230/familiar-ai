@@ -38,6 +38,23 @@ _MIN_RECORD_SECS = 0.5     # minimum recording time before silence detection kic
 _whisper_model = None
 _whisper_model_name: str | None = None
 
+# Whisper hallucinates these phrases on noise/silence input (especially in Japanese).
+# Any transcription that reduces to one of these after stripping punctuation is discarded.
+_WHISPER_HALLUCINATIONS: frozenset[str] = frozenset({
+    "ご視聴ありがとうございました",
+    "ありがとうございました",
+    "チャンネル登録よろしくお願いします",
+    "チャンネル登録お願いします",
+    "字幕は自動生成されています",
+    "次の動画もよろしくお願いします",
+    "よろしくお願いします",
+    "お願いします",
+    "Thank you for watching",
+    "Thanks for watching",
+    "Please subscribe",
+    "Like and subscribe",
+})
+
 
 def _resolve_model_name() -> str:
     # WHISPER_MODEL takes precedence, then STT_MODEL, then fallback to "small"
@@ -114,6 +131,12 @@ def _suppress_alsa_errors():
                 _asound.snd_lib_error_set_handler(None)
             except Exception:
                 pass
+
+
+def _mask_rtsp_url(url: str) -> str:
+    """Return RTSP URL with credentials replaced by *** for safe logging."""
+    import re
+    return re.sub(r"(rtsp://)([^:@/]+):([^@/]+)@", r"\1***:***@", url)
 
 
 class STTTool:
@@ -227,7 +250,12 @@ class STTTool:
                     options={"rtsp_transport": "tcp"},
                 )
             except Exception as e:
-                logger.warning("STT: RTSP connection failed: %s", e)
+                # Log masked URL so credentials don't appear in log files
+                logger.warning(
+                    "STT: RTSP connection failed (%s): %s",
+                    _mask_rtsp_url(self._rtsp_url),
+                    type(e).__name__,
+                )
                 return b""
 
             try:
@@ -274,11 +302,11 @@ class STTTool:
         if not audio_bytes:
             return ""
 
-        cli = os.environ.get(
-            "WHISPER_CPP_PATH",
-            "/Users/tsucky/devs/whisper.cpp/build/bin/whisper-cli",
-        )
+        cli = os.environ.get("WHISPER_CPP_PATH", "")
         model = os.environ.get("WHISPER_CPP_MODEL", "")
+        if not cli:
+            logger.error("STT: WHISPER_CPP_PATH not set")
+            return ""
         if not model:
             logger.error("STT: WHISPER_CPP_MODEL not set")
             return ""
@@ -303,9 +331,9 @@ class STTTool:
                     "-l", self._language or "ja",
                     "-otxt",
                     "-of", out_base,
-                    "--no-speech-thold", "0.6",
+                    "--no-speech-thold", "0.7",
                     "--entropy-thold", "2.4",
-                    "--logprob-thold", "-1.0",
+                    "--logprob-thold", "-0.5",
                 ]
                 try:
                     result = subprocess.run(
@@ -321,6 +349,11 @@ class STTTool:
                         logger.warning("STT: whisper-cli produced no output file")
                         return ""
                     text = open(txt_path, encoding="utf-8").read().strip()
+                    import re as _re
+                    normalized = _re.sub(r"[。、！？!?.,\s]", "", text)
+                    if normalized in _WHISPER_HALLUCINATIONS:
+                        logger.info("STT: discarding hallucination %r", text)
+                        return ""
                     logger.info("STT: whisper-cpp transcribed %d chars", len(text))
                     return text
                 except subprocess.TimeoutExpired:
@@ -353,11 +386,30 @@ class STTTool:
                         language=self._language if self._language else None,
                         condition_on_previous_text=False,
                         beam_size=5,
-                        no_speech_threshold=0.6,
+                        no_speech_threshold=0.7,
                         compression_ratio_threshold=1.8,
-                        log_prob_threshold=-0.8,
+                        log_prob_threshold=-0.5,
                     )
-                    text = "".join(seg.text for seg in segments).strip()
+                    # Collect segments; skip any segment with high no-speech probability
+                    parts: list[str] = []
+                    for seg in segments:
+                        if getattr(seg, "no_speech_prob", 0.0) >= 0.7:
+                            logger.debug(
+                                "STT: discarding segment (no_speech_prob=%.2f): %r",
+                                seg.no_speech_prob,
+                                seg.text,
+                            )
+                            continue
+                        parts.append(seg.text)
+                    text = "".join(parts).strip()
+
+                    # Discard known Whisper hallucinations on noise/silence
+                    import re as _re
+                    normalized = _re.sub(r"[。、！？!?.,\s]", "", text)
+                    if normalized in _WHISPER_HALLUCINATIONS:
+                        logger.info("STT: discarding hallucination %r", text)
+                        return ""
+
                     logger.info(
                         "STT: transcribed %d chars (%.1fs audio, model=%s)",
                         len(text),

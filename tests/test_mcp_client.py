@@ -361,7 +361,9 @@ async def test_call_routes_to_correct_server_and_returns_text(tmp_path: Path) ->
         await mgr.start()
         text, image = await mgr.call("remember", {"text": "hello"})
 
-    assert text == "Stored successfully."
+    assert "[mcp-result:remember]" in text
+    assert "Stored successfully." in text
+    assert "[/mcp-result]" in text
     assert image is None
     sess.call_tool.assert_awaited_once_with("remember", arguments={"text": "hello"})
 
@@ -392,5 +394,7 @@ async def test_call_extracts_image_from_content(tmp_path: Path) -> None:
         await mgr.start()
         text, image = await mgr.call("capture", {})
 
-    assert text == "Image captured."
+    assert "[mcp-result:capture]" in text
+    assert "Image captured." in text
+    assert "[/mcp-result]" in text
     assert image == "base64encodedimagedata=="

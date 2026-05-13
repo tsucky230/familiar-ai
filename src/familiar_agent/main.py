@@ -295,8 +295,9 @@ def _secret_command(args: list[str]) -> None:
 
     sub.add_parser("list", help="Show which secrets are stored")
 
-    p_get = sub.add_parser("get", help="Print a stored secret (use with care)")
+    p_get = sub.add_parser("get", help="Print a stored secret (masked by default)")
     p_get.add_argument("key", choices=SENSITIVE_KEYS)
+    p_get.add_argument("--reveal", action="store_true", help="Print the full value (use with care)")
 
     parsed = parser.parse_args(args)
 
@@ -324,9 +325,14 @@ def _secret_command(args: list[str]) -> None:
             print(f"  {mark} {key}")
 
     elif parsed.action == "get":
-        value = get_secret(parsed.key)
-        if value:
-            print(value)
+        retrieved: str | None = get_secret(parsed.key)
+        if retrieved:
+            if getattr(parsed, "reveal", False):
+                print(retrieved)
+            else:
+                # Mask by default to prevent accidental exposure in logs / terminal recordings.
+                masked = (retrieved[:4] + "..." + retrieved[-4:]) if len(retrieved) > 10 else "***"
+                print(f"{parsed.key}: {masked}  (use --reveal to print in full)")
         else:
             print(f"  {parsed.key} not found in keychain.")
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -59,6 +60,7 @@ class RelationshipTracker:
         else:
             self._db_path = Path(db_path)
         self._db: sqlite3.Connection | None = None
+        self._db_lock = threading.Lock()
         self._state: dict = self._load()
 
     def close(self) -> None:
@@ -71,16 +73,17 @@ class RelationshipTracker:
                 self._db = None
 
     def _ensure_db(self) -> sqlite3.Connection:
-        if self._db is None:
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._db = sqlite3.connect(self._db_path, check_same_thread=False)
-            self._db.row_factory = sqlite3.Row
-            self._db.execute("PRAGMA journal_mode = WAL")
-            self._db.execute("PRAGMA synchronous = NORMAL")
-            self._db.execute("PRAGMA foreign_keys = ON")
-            apply_migrations(self._db, default_migration_dir())
-            self._db.commit()
-        return self._db
+        with self._db_lock:
+            if self._db is None:
+                self._db_path.parent.mkdir(parents=True, exist_ok=True)
+                self._db = sqlite3.connect(self._db_path, check_same_thread=False)
+                self._db.row_factory = sqlite3.Row
+                self._db.execute("PRAGMA journal_mode = WAL")
+                self._db.execute("PRAGMA synchronous = NORMAL")
+                self._db.execute("PRAGMA foreign_keys = ON")
+                apply_migrations(self._db, default_migration_dir())
+                self._db.commit()
+            return self._db
 
     def _load_from_db(self) -> dict | None:
         try:

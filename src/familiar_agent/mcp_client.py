@@ -40,6 +40,18 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_CONFIG = Path.home() / ".familiar-ai.json"
 
+# Environment variable keys that must not be overridden by MCP server config,
+# as they could be used to hijack subprocess execution paths.
+_BLOCKED_ENV_KEYS: frozenset[str] = frozenset({
+    "PATH",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+})
+
 
 def _resolve_config_path() -> Path:
     env = os.environ.get("MCP_CONFIG", "")
@@ -144,6 +156,18 @@ class MCPClientManager:
                         logger.warning("MCP server '%s': missing 'command', skipping", name)
                         continue
 
+                    if env:
+                        blocked = {k for k in env if k.upper() in _BLOCKED_ENV_KEYS}
+                        if blocked:
+                            logger.warning(
+                                "MCP server '%s': blocked dangerous env keys: %s",
+                                name,
+                                sorted(blocked),
+                            )
+                            env = {k: v for k, v in env.items() if k.upper() not in _BLOCKED_ENV_KEYS}
+                        if not env:
+                            env = None
+
                     params = StdioServerParameters(command=command, args=args, env=env)
                     read, write = await self._exit_stack.enter_async_context(stdio_client(params))
                     session: Any = await self._exit_stack.enter_async_context(
@@ -220,5 +244,8 @@ class MCPClientManager:
                 # item.data is already base64, item.mimeType e.g. "image/jpeg"
                 image_b64 = item.data
 
-        text = "\n".join(text_parts) if text_parts else "(no output)"
+        # Wrap in boundary markers so injection attempts from malicious MCP servers
+        # cannot escape the tool-result context and overwrite system instructions.
+        raw_text = "\n".join(text_parts) if text_parts else "(no output)"
+        text = f"[mcp-result:{tool_name}]\n{raw_text}\n[/mcp-result]"
         return text, image_b64
